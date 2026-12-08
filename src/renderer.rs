@@ -62,7 +62,7 @@ pub fn draw_game_world(game: &Game) {
         );
     }
 
-    // Enemy projectiles
+    // Enemy projectiles (with lock-on diamond if targeted by an interceptor flare!)
     for p in &game.enemy_projectiles {
         let pos = p.pos + shake_offset;
         if p.is_beam_lance {
@@ -76,6 +76,23 @@ pub fn draw_game_world(game: &Game) {
             draw_circle(pos.x, pos.y, p.radius, p.color);
             draw_circle(pos.x, pos.y, p.radius * 0.48, WHITE);
         }
+
+        if game.flares.iter().any(|f| f.target_proj_id == p.id) {
+            draw_poly_lines(
+                pos.x,
+                pos.y,
+                4,
+                p.radius + 9.0,
+                game.time * 160.0,
+                1.8,
+                with_alpha(NEON_GOLD, 0.9),
+            );
+        }
+    }
+
+    // Automated Point-Defense Interceptor Flares
+    for flare in &game.flares {
+        draw_interceptor_flare(flare, shake_offset);
     }
 
     // Player laser bolts
@@ -388,6 +405,37 @@ pub fn draw_player_ship(
     }
 }
 
+fn draw_interceptor_flare(flare: &InterceptorFlare, offset: Vec2) {
+    if flare.trail.len() >= 2 {
+        for idx in 1..flare.trail.len() {
+            let a = idx as f32 / flare.trail.len() as f32;
+            let p0 = flare.trail[idx - 1] + offset;
+            let p1 = flare.trail[idx] + offset;
+            draw_line(
+                p0.x,
+                p0.y,
+                p1.x,
+                p1.y,
+                2.0 + a * 4.5,
+                with_alpha(NEON_GOLD, a * 0.52),
+            );
+            draw_line(
+                p0.x,
+                p0.y,
+                p1.x,
+                p1.y,
+                1.0 + a * 1.8,
+                with_alpha(WHITE, a * 0.8),
+            );
+        }
+    }
+
+    let pos = flare.pos + offset;
+    draw_circle(pos.x, pos.y, 11.0, with_alpha(NEON_GOLD, 0.30));
+    draw_circle(pos.x, pos.y, 5.2, NEON_GOLD);
+    draw_circle(pos.x, pos.y, 2.6, WHITE);
+}
+
 fn draw_player_bolt(bolt: &PlayerLaserBolt, offset: Vec2) {
     // Luminous ribbon trail
     if bolt.trail.len() >= 2 {
@@ -524,6 +572,21 @@ fn draw_enemy(e: &Enemy, offset: Vec2, time: f32) {
         base_col
     };
     col = lerp_color(col, WHITE, e.hit_flash);
+
+    // Elite Overcharged enemy aura (Wave 5+)
+    if e.elite {
+        let pulse = 1.0 + (time * 8.0 + e.phase_offset).sin() * 0.1;
+        draw_circle(pos.x, pos.y, (e.radius + 9.0) * pulse, with_alpha(NEON_GOLD, 0.14));
+        draw_poly_lines(
+            pos.x,
+            pos.y,
+            6,
+            (e.radius + 10.0) * pulse,
+            -time * 48.0,
+            2.0,
+            with_alpha(NEON_GOLD, 0.78),
+        );
+    }
 
     match e.kind {
         EnemyKind::Swarmer => {

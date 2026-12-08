@@ -15,7 +15,8 @@ use crate::game::{Game, ScreenState};
 use crate::renderer::draw_game_world;
 use crate::ui::{
     draw_game_over_overlay, draw_hud, draw_intel_screen, draw_laser_forge_screen,
-    draw_pause_overlay, draw_title_screen, handle_ui_action,
+    draw_pause_overlay, draw_settings_screen, draw_title_screen, draw_wave_buff_overlay,
+    handle_ui_action,
 };
 
 fn window_conf() -> Conf {
@@ -32,9 +33,14 @@ fn window_conf() -> Conf {
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    let mut audio = SoundBank::init().await;
-    let mut starfield = Starfield::new(screen_width(), screen_height());
     let mut game = Game::new(screen_width(), screen_height());
+    let mut audio = SoundBank::init(
+        game.save.selected_track,
+        game.save.music_volume,
+        game.save.sfx_volume,
+    )
+    .await;
+    let mut starfield = Starfield::new(screen_width(), screen_height());
 
     loop {
         let dt = get_frame_time().min(0.05);
@@ -50,21 +56,37 @@ async fn main() {
         if is_key_pressed(KeyCode::N) {
             audio.music_enabled = !audio.music_enabled;
         }
+        if is_key_pressed(KeyCode::B) {
+            let next = audio.cycle_track();
+            game.save.selected_track = next;
+            game.persist_save();
+            audio.play_ui_click();
+            if game.state == ScreenState::Playing {
+                game.spawn_floating_text(
+                    vec2(game.width * 0.5, 118.0),
+                    &format!("NOW PLAYING: {}", next.title()),
+                    crate::palette::NEON_MAGENTA,
+                    1.0,
+                );
+            }
+        }
 
         // Dynamic space soundtrack volume by state
-        let music_vol = match game.state {
+        let music_scale = match game.state {
             ScreenState::Playing => {
                 if game.player.is_overdrive_active() {
-                    0.42
+                    1.0
                 } else {
-                    0.34
+                    0.82
                 }
             }
-            ScreenState::Paused => 0.14,
-            ScreenState::GameOver => 0.18,
-            _ => 0.25,
+            ScreenState::Settings => 0.90,
+            ScreenState::WaveBuff => 0.60,
+            ScreenState::Paused => 0.35,
+            ScreenState::GameOver => 0.45,
+            _ => 0.65,
         };
-        audio.update_music(music_vol);
+        audio.update_music(music_scale);
 
         // Pause toggle during active gameplay
         if game.state == ScreenState::Playing
@@ -109,6 +131,10 @@ async fn main() {
                 game.time += dt;
                 draw_laser_forge_screen(&mut game, dt, &audio)
             }
+            ScreenState::Settings => {
+                game.time += dt;
+                draw_settings_screen(&mut game, &mut audio)
+            }
             ScreenState::Intel => {
                 game.time += dt;
                 draw_intel_screen(&game)
@@ -117,6 +143,12 @@ async fn main() {
                 game.update_playing(dt, &audio);
                 draw_game_world(&game);
                 draw_hud(&game, &audio)
+            }
+            ScreenState::WaveBuff => {
+                game.time += dt;
+                draw_game_world(&game);
+                let _ = draw_hud(&game, &audio);
+                draw_wave_buff_overlay(&game)
             }
             ScreenState::Paused => {
                 draw_game_world(&game);

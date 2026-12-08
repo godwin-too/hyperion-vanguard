@@ -2,8 +2,8 @@ use std::f32::consts::TAU;
 
 use macroquad::prelude::*;
 
-use crate::audio::SoundBank;
-use crate::entities::EnemyKind;
+use crate::audio::{SoundBank, SpaceTrack};
+use crate::entities::{BuffKind, EnemyKind};
 use crate::game::{Game, ScreenState};
 use crate::laser_forge::{EmitterType, LaserMod, SPECTRUM_PRESETS};
 use crate::palette::*;
@@ -15,11 +15,14 @@ pub enum UiAction {
     LaunchSortie,
     LaunchCustomLaser,
     OpenForge,
+    OpenSettings,
+    CloseSettings,
     OpenIntel,
     BackToTitle,
     Resume,
     ToggleMute,
     ToggleMusic,
+    SelectBuff(usize),
 }
 
 /// Draw a sleek sci-fi panel with beveled corner brackets and glowing header trim.
@@ -213,8 +216,18 @@ pub fn draw_title_screen(game: &Game, audio: &SoundBank) -> UiAction {
     }
 
     if sci_fi_button(
-        Rect::new(bx, ty + 218.0, btn_w, 50.0),
-        "HANGAR INTEL & CONTROLS",
+        Rect::new(bx, ty + 218.0, (btn_w - 10.0) * 0.5, 48.0),
+        "SETTINGS & BGM",
+        None,
+        NEON_MAGENTA,
+        false,
+    ) {
+        action = UiAction::OpenSettings;
+    }
+
+    if sci_fi_button(
+        Rect::new(bx + (btn_w + 10.0) * 0.5, ty + 218.0, (btn_w - 10.0) * 0.5, 48.0),
+        "HANGAR INTEL",
         None,
         NEON_GOLD,
         false,
@@ -223,14 +236,14 @@ pub fn draw_title_screen(game: &Game, audio: &SoundBank) -> UiAction {
     }
 
     // Bottom telemetry strip
-    let strip = Rect::new(cx - 380.0, h - 78.0, 760.0, 52.0);
+    let strip = Rect::new(cx - 420.0, h - 78.0, 840.0, 52.0);
     draw_chamfer_panel(strip, PANEL_BG_DARK, PANEL_BORDER, NEON_CYAN);
     let stats = format!(
-        "HIGH SCORE: {:07}   |   BEST WAVE: {:02}   |   SFX: {}   |   SPACE BGM: {}",
+        "HIGH SCORE: {:07}  |  BEST WAVE: {:02}  |  TRACK [B]: {}  |  AUDIO: {}",
         game.save.high_score,
         game.save.best_wave,
-        if audio.muted { "OFF [M]" } else { "ON [M]" },
-        if audio.muted || !audio.music_enabled { "OFF [N]" } else { "PLAYING [N]" }
+        audio.active_track.title(),
+        if audio.muted { "OFF [M]" } else { "ON [M]" }
     );
     let st_d = measure_text(&stats, None, 16, 1.0);
     draw_text(
@@ -534,9 +547,10 @@ pub fn draw_intel_screen(game: &Game) -> UiAction {
         ("MOUSE CURSOR", "360° Precision Laser Aim"),
         ("LEFT CLICK / SPACE", "Fire Active Laser System"),
         ("SHIFT", "Phase Dash (Invulnerable Blink)"),
+        ("Q", "Arm / Standby Auto-Flare Bomb Interceptor (Fires While Shooting)"),
         ("E / RIGHT CLICK", "Hyper Overdrive (Slow-Mo + Zero Heat)"),
         ("1 - 5 / SCROLL", "Switch Weapons (Slot 5 = Custom Forge)"),
-        ("M / N", "Mute All Audio / Toggle Space Soundtrack"),
+        ("M / N / B", "Mute All / Toggle BGM / Next Space Track"),
         ("ESC / P", "Pause Combat"),
     ];
     for (k, v) in controls {
@@ -578,7 +592,7 @@ pub fn draw_hud(game: &Game, audio: &SoundBank) -> UiAction {
     let weapon_col = game.active_blueprint().primary_color();
 
     // 1. Top-Left Pilot Telemetry Panel
-    let tl = Rect::new(18.0, 16.0, 272.0, 108.0);
+    let tl = Rect::new(18.0, 16.0, 272.0, 134.0);
     draw_chamfer_panel(tl, PANEL_BG, PANEL_BORDER, NEON_CYAN);
 
     draw_text("HULL", tl.x + 14.0, tl.y + 23.0, 14.0, TEXT_MUTED);
@@ -622,6 +636,27 @@ pub fn draw_hud(game: &Game, audio: &SoundBank) -> UiAction {
     draw_text(od_label, tl.x + 14.0, tl.y + 72.0, 13.0, od_col);
     draw_segmented_bar(Rect::new(tl.x + 14.0, tl.y + 78.0, 244.0, 9.0), od_ratio, 18, NEON_MAGENTA, Color::new(0.10, 0.08, 0.2, 0.9));
 
+    // Automated Flare PDS status + cooldown bar
+    let flare_cd_ratio = (1.0 - game.player.flare_cooldown / game.player.flare_max_cooldown.max(0.1)).clamp(0.0, 1.0);
+    let (flare_label, flare_col) = if !game.player.flare_armed {
+        ("FLARE PDS [Q]: STANDBY".to_string(), TEXT_MUTED)
+    } else if game.player.flare_cooldown <= 0.0 {
+        ("FLARE PDS [Q]: ARMED (ON FIRE)".to_string(), NEON_GOLD)
+    } else {
+        (
+            format!("FLARE PDS [Q]: RELOAD {:.1}s", game.player.flare_cooldown),
+            NEON_ORANGE,
+        )
+    };
+    draw_text(&flare_label, tl.x + 14.0, tl.y + 102.0, 12.0, flare_col);
+    draw_segmented_bar(
+        Rect::new(tl.x + 14.0, tl.y + 107.0, 244.0, 6.0),
+        if game.player.flare_armed { flare_cd_ratio } else { 0.0 },
+        14,
+        flare_col,
+        Color::new(0.10, 0.09, 0.14, 0.9),
+    );
+
     // Dash readiness indicator
     let dash_ready = game.player.dash_cooldown <= 0.0;
     let dash_txt = if dash_ready {
@@ -629,38 +664,63 @@ pub fn draw_hud(game: &Game, audio: &SoundBank) -> UiAction {
     } else {
         "PHASE DASH: RECHARGING"
     };
-    draw_text(dash_txt, tl.x + 14.0, tl.y + 101.0, 12.0, if dash_ready { NEON_CYAN } else { TEXT_MUTED });
+    draw_text(dash_txt, tl.x + 14.0, tl.y + 127.0, 12.0, if dash_ready { NEON_CYAN } else { TEXT_MUTED });
 
-    // 2. Top-Center Wave & Boss Bar
-    let wave_box = Rect::new(w * 0.5 - 120.0, 16.0, 240.0, 38.0);
+    // 2. Top-Center Wave, Threat & Boss Bar
+    let wave_box = Rect::new(w * 0.5 - 156.0, 16.0, 312.0, 44.0);
     draw_chamfer_panel(wave_box, PANEL_BG_DARK, PANEL_BORDER, NEON_CYAN);
     let w_txt = format!("SECTOR {:02} // WAVE {:02}", (game.wave - 1) / 4 + 1, game.wave);
     let wd = measure_text(&w_txt, None, 18, 1.0);
-    draw_text(&w_txt, wave_box.x + (wave_box.w - wd.width) * 0.5, wave_box.y + 25.0, 18.0, WHITE);
+    draw_text(&w_txt, wave_box.x + (wave_box.w - wd.width) * 0.5, wave_box.y + 21.0, 18.0, WHITE);
+    let sub_txt = format!(
+        "THREAT {:.1}x   •   SHIP BUFFS: LVL {}",
+        game.threat_level(),
+        game.upgrades.total_buffs
+    );
+    let sd_w = measure_text(&sub_txt, None, 12, 1.0);
+    draw_text(
+        &sub_txt,
+        wave_box.x + (wave_box.w - sd_w.width) * 0.5,
+        wave_box.y + 37.0,
+        12.0,
+        if game.wave >= 5 { NEON_GOLD } else { NEON_CYAN },
+    );
 
     if let Some(boss) = game.active_boss() {
-        let bbar = Rect::new(w * 0.5 - 240.0, 62.0, 480.0, 36.0);
+        let tier = (game.wave / 4).max(1);
+        let bbar = Rect::new(w * 0.5 - 240.0, 66.0, 480.0, 38.0);
         draw_chamfer_panel(bbar, PANEL_BG_DARK, NEON_MAGENTA, NEON_CRIMSON);
-        draw_text("HYPERION DREADNOUGHT", bbar.x + 14.0, bbar.y + 16.0, 13.0, NEON_MAGENTA);
+        draw_text(
+            &format!("HYPERION DREADNOUGHT MK-{}", tier),
+            bbar.x + 14.0,
+            bbar.y + 16.0,
+            13.0,
+            NEON_MAGENTA,
+        );
         let bhp = (boss.hp / boss.max_hp).clamp(0.0, 1.0);
-        draw_segmented_bar(Rect::new(bbar.x + 14.0, bbar.y + 21.0, bbar.w - 28.0, 9.0), bhp, 30, NEON_CRIMSON, Color::new(0.14, 0.04, 0.1, 0.9));
+        draw_segmented_bar(Rect::new(bbar.x + 14.0, bbar.y + 22.0, bbar.w - 28.0, 9.0), bhp, 30, NEON_CRIMSON, Color::new(0.14, 0.04, 0.1, 0.9));
     }
 
     // Dramatic Boss Warning Banner
     if game.boss_warning_timer > 0.0 {
+        let tier = (game.wave / 4).max(1);
         let flash = 0.5 + 0.5 * (game.time * 12.0).sin();
         let banner = Rect::new(0.0, h * 0.34, w, 68.0);
         draw_rectangle(banner.x, banner.y, banner.w, banner.h, with_alpha(NEON_CRIMSON, 0.22 * flash));
         draw_line(0.0, banner.y, w, banner.y, 2.5, with_alpha(NEON_CRIMSON, 0.9));
         draw_line(0.0, banner.y + banner.h, w, banner.y + banner.h, 2.5, with_alpha(NEON_CRIMSON, 0.9));
-        let warn = "WARNING // DREADNOUGHT CAPITAL CLASS DETECTED";
-        let d = measure_text(warn, None, 28, 1.0);
-        draw_text(warn, (w - d.width) * 0.5, banner.y + 43.0, 28.0, with_alpha(WHITE, 0.7 + 0.3 * flash));
+        let warn = format!("WARNING // DREADNOUGHT MK-{} CAPITAL CLASS DETECTED", tier);
+        let d = measure_text(&warn, None, 27, 1.0);
+        draw_text(&warn, (w - d.width) * 0.5, banner.y + 43.0, 27.0, with_alpha(WHITE, 0.7 + 0.3 * flash));
     } else if game.wave_banner_timer > 0.0 {
         let a = (game.wave_banner_timer / 2.6).min(1.0);
-        let txt = format!("WAVE {:02} ENGAGED", game.wave);
-        let d = measure_text(&txt, None, 32, 1.0);
-        draw_text(&txt, (w - d.width) * 0.5, h * 0.28, 32.0, with_alpha(NEON_CYAN, a * 0.85));
+        let txt = if game.wave >= 5 {
+            format!("WAVE {:02} ENGAGED  //  ELITE SQUADS ACTIVE", game.wave)
+        } else {
+            format!("WAVE {:02} ENGAGED", game.wave)
+        };
+        let d = measure_text(&txt, None, 30, 1.0);
+        draw_text(&txt, (w - d.width) * 0.5, h * 0.28, 30.0, with_alpha(NEON_CYAN, a * 0.88));
     }
 
     // 3. Top-Right Score & Combo Panel
@@ -788,42 +848,295 @@ fn draw_tactical_radar(game: &Game, center: Vec2, radius: f32) {
 
 pub fn draw_pause_overlay(game: &Game, audio: &SoundBank) -> UiAction {
     draw_rectangle(0.0, 0.0, game.width, game.height, Color::new(0.01, 0.02, 0.05, 0.68));
-    let box_rect = Rect::new(game.width * 0.5 - 200.0, game.height * 0.5 - 185.0, 400.0, 370.0);
+    let box_rect = Rect::new(game.width * 0.5 - 205.0, game.height * 0.5 - 205.0, 410.0, 410.0);
     draw_chamfer_panel(box_rect, PANEL_BG_DARK, NEON_CYAN, NEON_CYAN);
 
     let title = "SYSTEM PAUSED";
     let td = measure_text(title, None, 32, 1.0);
-    draw_text(title, box_rect.x + (box_rect.w - td.width) * 0.5, box_rect.y + 52.0, 32.0, WHITE);
+    draw_text(title, box_rect.x + (box_rect.w - td.width) * 0.5, box_rect.y + 50.0, 32.0, WHITE);
 
-    let bx = box_rect.x + 40.0;
-    let bw = box_rect.w - 80.0;
-    if sci_fi_button(Rect::new(bx, box_rect.y + 82.0, bw, 46.0), "RESUME SORTIE", None, NEON_EMERALD, false) {
+    let bx = box_rect.x + 36.0;
+    let bw = box_rect.w - 72.0;
+    if sci_fi_button(Rect::new(bx, box_rect.y + 78.0, bw, 46.0), "RESUME SORTIE", None, NEON_EMERALD, false) {
         return UiAction::Resume;
     }
-    if sci_fi_button(Rect::new(bx, box_rect.y + 138.0, bw, 46.0), "OPEN LASER FORGE", None, NEON_MAGENTA, false) {
+    if sci_fi_button(Rect::new(bx, box_rect.y + 134.0, bw, 44.0), "OPEN LASER FORGE", None, NEON_MAGENTA, false) {
         return UiAction::OpenForge;
     }
+    if sci_fi_button(Rect::new(bx, box_rect.y + 188.0, bw, 44.0), "SETTINGS & SPACE MUSIC", None, NEON_CYAN, false) {
+        return UiAction::OpenSettings;
+    }
     if sci_fi_button(
-        Rect::new(bx, box_rect.y + 194.0, bw, 42.0),
+        Rect::new(bx, box_rect.y + 242.0, bw, 42.0),
         if audio.music_enabled && !audio.muted { "SPACE SOUNDTRACK: ON [N]" } else { "SPACE SOUNDTRACK: OFF [N]" },
         None,
-        NEON_CYAN,
+        NEON_GOLD,
         false,
     ) {
         return UiAction::ToggleMusic;
     }
     if sci_fi_button(
-        Rect::new(bx, box_rect.y + 246.0, bw, 42.0),
+        Rect::new(bx, box_rect.y + 294.0, bw, 42.0),
         if audio.muted { "ALL AUDIO: MUTED [M]" } else { "ALL AUDIO: ACTIVE [M]" },
         None,
-        NEON_GOLD,
+        TEXT_MUTED,
         false,
     ) {
         return UiAction::ToggleMute;
     }
-    if sci_fi_button(Rect::new(bx, box_rect.y + 298.0, bw, 42.0), "ABORT TO COMMAND DECK", None, NEON_CRIMSON, false) {
+    if sci_fi_button(Rect::new(bx, box_rect.y + 346.0, bw, 42.0), "ABORT TO COMMAND DECK", None, NEON_CRIMSON, false) {
         return UiAction::BackToTitle;
     }
+
+    UiAction::None
+}
+
+pub fn draw_settings_screen(game: &mut Game, audio: &mut SoundBank) -> UiAction {
+    let w = game.width;
+    let h = game.height;
+    let panel = Rect::new((w - 860.0).max(24.0) * 0.5, 42.0, (w - 48.0).min(860.0), h - 84.0);
+    draw_chamfer_panel(panel, PANEL_BG_DARK, NEON_MAGENTA, NEON_CYAN);
+
+    draw_text("SYSTEM SETTINGS // SPACE SOUNDTRACK JUKEBOX", panel.x + 28.0, panel.y + 44.0, 26.0, WHITE);
+
+    let x = panel.x + 28.0;
+    let inner_w = panel.w - 56.0;
+    let mut y = panel.y + 78.0;
+    let mut changed = false;
+
+    // 01. Space Song Selector (4 tracks!)
+    draw_text("01 // SELECT SPACE SOUNDTRACK (LIVE PREVIEW • CYCLE ANYTIME WITH [B])", x, y, 15.0, NEON_CYAN);
+    y += 18.0;
+
+    let card_w = (inner_w - 14.0) * 0.5;
+    let card_h = 66.0;
+    for (idx, track) in SpaceTrack::ALL.iter().enumerate() {
+        let col_i = idx % 2;
+        let row_i = idx / 2;
+        let r = Rect::new(
+            x + col_i as f32 * (card_w + 14.0),
+            y + row_i as f32 * (card_h + 12.0),
+            card_w,
+            card_h,
+        );
+        let active = audio.active_track == *track;
+        let accent = match track {
+            SpaceTrack::NebulaDrive => NEON_CYAN,
+            SpaceTrack::HypernovaOverdrive => NEON_CRIMSON,
+            SpaceTrack::AstralDrift => NEON_VIOLET,
+            SpaceTrack::CyberVortex => NEON_GOLD,
+        };
+        if sci_fi_button(r, track.title(), Some(track.subtitle()), accent, active) {
+            audio.select_track(*track);
+            audio.music_enabled = true;
+            audio.muted = false;
+            game.save.selected_track = *track;
+            changed = true;
+            audio.play_ui_click();
+        }
+    }
+    y += (card_h + 12.0) * 2.0 + 18.0;
+
+    // 02. Volume Sliders
+    draw_text("02 // AUDIO MIXER", x, y, 15.0, NEON_CYAN);
+    y += 18.0;
+
+    let mut mvol = audio.music_volume;
+    let mlbl = format!("{:.0}%", mvol * 100.0);
+    if sci_fi_slider(
+        Rect::new(x, y, inner_w, 38.0),
+        "SPACE SOUNDTRACK VOLUME",
+        &mut mvol,
+        0.0,
+        1.0,
+        NEON_MAGENTA,
+        &mlbl,
+    ) {
+        audio.music_volume = mvol;
+        game.save.music_volume = mvol;
+        changed = true;
+    }
+    y += 48.0;
+
+    let mut svol = audio.sfx_volume;
+    let slbl = format!("{:.0}%", svol * 100.0);
+    if sci_fi_slider(
+        Rect::new(x, y, inner_w, 38.0),
+        "LASERS, EXPLOSIONS & FLARE SFX VOLUME",
+        &mut svol,
+        0.0,
+        1.0,
+        NEON_CYAN,
+        &slbl,
+    ) {
+        audio.sfx_volume = svol;
+        game.save.sfx_volume = svol;
+        changed = true;
+    }
+    y += 52.0;
+
+    // Quick audio & combat assist toggles
+    let toggle_w = (inner_w - 24.0) / 3.0;
+    if sci_fi_button(
+        Rect::new(x, y, toggle_w, 42.0),
+        if audio.music_enabled { "BGM: ENABLED [N]" } else { "BGM: DISABLED [N]" },
+        None,
+        NEON_MAGENTA,
+        audio.music_enabled,
+    ) {
+        audio.music_enabled = !audio.music_enabled;
+        audio.play_ui_click();
+    }
+    if sci_fi_button(
+        Rect::new(x + toggle_w + 12.0, y, toggle_w, 42.0),
+        if audio.muted { "MASTER: MUTED [M]" } else { "MASTER: ONLINE [M]" },
+        None,
+        NEON_GOLD,
+        !audio.muted,
+    ) {
+        audio.muted = !audio.muted;
+        audio.play_ui_click();
+    }
+    if sci_fi_button(
+        Rect::new(x + (toggle_w + 12.0) * 2.0, y, toggle_w, 42.0),
+        if game.save.flare_default_armed {
+            "AUTO-FLARE: ARMED"
+        } else {
+            "AUTO-FLARE: MANUAL"
+        },
+        None,
+        NEON_EMERALD,
+        game.save.flare_default_armed,
+    ) {
+        game.save.flare_default_armed = !game.save.flare_default_armed;
+        game.player.flare_armed = game.save.flare_default_armed;
+        changed = true;
+        audio.play_ui_click();
+    }
+
+    if changed {
+        game.persist_save();
+    }
+
+    // Back button
+    let back_rect = Rect::new(panel.x + panel.w * 0.5 - 140.0, panel.y + panel.h - 66.0, 280.0, 46.0);
+    if sci_fi_button(back_rect, "SAVE & RETURN [ESC]", None, NEON_CYAN, false)
+        || is_key_pressed(KeyCode::Escape)
+    {
+        game.persist_save();
+        return UiAction::CloseSettings;
+    }
+
+    UiAction::None
+}
+
+pub fn draw_wave_buff_overlay(game: &Game) -> UiAction {
+    let w = game.width;
+    let h = game.height;
+    draw_rectangle(0.0, 0.0, w, h, Color::new(0.015, 0.025, 0.06, 0.78));
+
+    let is_boss = game.cleared_boss_wave;
+    let accent = if is_boss { NEON_GOLD } else { NEON_CYAN };
+    let container = Rect::new((w - 940.0).max(20.0) * 0.5, h * 0.5 - 220.0, (w - 40.0).min(940.0), 440.0);
+    draw_chamfer_panel(container, PANEL_BG_DARK, accent, accent);
+
+    let header = if is_boss {
+        format!("DREADNOUGHT DESTROYED! // SELECT MK-II BOSS BUFF (WAVE {:02})", game.wave + 1)
+    } else {
+        format!("WAVE {:02} CLEARED! // SELECT SHIP UPGRADE FOR WAVE {:02}", game.wave, game.wave + 1)
+    };
+    let hd = measure_text(&header, None, 26, 1.0);
+    draw_text(&header, container.x + (container.w - hd.width) * 0.5, container.y + 46.0, 26.0, if is_boss { NEON_GOLD } else { WHITE });
+
+    let sub = "CLICK AN UPGRADE CARD OR PRESS [1], [2], [3]  •  STACKS PERMANENTLY FOR THIS RUN";
+    let sd = measure_text(sub, None, 14, 1.0);
+    draw_text(sub, container.x + (container.w - sd.width) * 0.5, container.y + 72.0, 14.0, TEXT_MUTED);
+
+    let gap = 18.0;
+    let card_w = (container.w - 56.0 - gap * 2.0) / 3.0;
+    let card_h = 250.0;
+    let card_y = container.y + 98.0;
+    let mouse = Vec2::from(mouse_position());
+
+    for (idx, choice) in game.pending_buffs.iter().enumerate() {
+        let cx = container.x + 28.0 + idx as f32 * (card_w + gap);
+        let r = Rect::new(cx, card_y, card_w, card_h);
+        let hovered = r.contains(mouse);
+
+        let card_col = match choice.kind {
+            BuffKind::PlasmaAmp => NEON_CRIMSON,
+            BuffKind::HyperCycler => NEON_CYAN,
+            BuffKind::ReinforcedHull => NEON_EMERALD,
+            BuffKind::AegisCapacitor => Color::new(0.25, 0.78, 1.0, 1.0),
+            BuffKind::FlareOverclock => NEON_GOLD,
+            BuffKind::PhaseThrusters => NEON_VIOLET,
+            BuffKind::OverdriveCore => NEON_MAGENTA,
+            BuffKind::CritResonator => NEON_ORANGE,
+        };
+        let border_col = if choice.boss_tier { NEON_GOLD } else { card_col };
+        let bg = if hovered {
+            with_alpha(card_col, 0.24)
+        } else {
+            PANEL_BG
+        };
+        draw_chamfer_panel(r, bg, if hovered { WHITE } else { border_col }, border_col);
+
+        // Hotkey pill & tier badge
+        let key_tag = format!("[{}]", idx + 1);
+        draw_text(&key_tag, r.x + 14.0, r.y + 26.0, 18.0, border_col);
+        if choice.boss_tier {
+            let btag = "BOSS MK-II";
+            let bd = measure_text(btag, None, 13, 1.0);
+            draw_text(btag, r.x + r.w - bd.width - 14.0, r.y + 24.0, 13.0, NEON_GOLD);
+        }
+
+        // Geometric neon emblem
+        let icon_pos = vec2(r.x + r.w * 0.5, r.y + 84.0);
+        draw_circle(icon_pos.x, icon_pos.y, 32.0, with_alpha(card_col, 0.16));
+        draw_poly_lines(icon_pos.x, icon_pos.y, 6, 26.0, game.time * 25.0 + idx as f32 * 40.0, 2.2, card_col);
+        draw_poly_lines(icon_pos.x, icon_pos.y, 3, 14.0, -game.time * 40.0, 2.0, WHITE);
+
+        // Title & effect text
+        let title = choice.kind.title();
+        let td = measure_text(title, None, 19, 1.0);
+        draw_text(title, r.x + (r.w - td.width) * 0.5, r.y + 148.0, 19.0, WHITE);
+
+        let desc = choice.kind.stat_summary(choice.boss_tier);
+        let dd = measure_text(desc, None, 14, 1.0);
+        if dd.width <= r.w - 20.0 {
+            draw_text(desc, r.x + (r.w - dd.width) * 0.5, r.y + 180.0, 14.0, card_col);
+        } else {
+            let parts: Vec<&str> = desc.split("  •  ").collect();
+            for (li, part) in parts.iter().enumerate() {
+                let pd = measure_text(part, None, 14, 1.0);
+                draw_text(part, r.x + (r.w - pd.width) * 0.5, r.y + 176.0 + li as f32 * 20.0, 14.0, card_col);
+            }
+        }
+
+        let cta = if hovered { ">> INSTALL UPGRADE <<" } else { "SELECT" };
+        let cd = measure_text(cta, None, 14, 1.0);
+        draw_text(cta, r.x + (r.w - cd.width) * 0.5, r.y + r.h - 20.0, 14.0, if hovered { WHITE } else { TEXT_MUTED });
+
+        let key_pick = (idx == 0 && is_key_pressed(KeyCode::Key1))
+            || (idx == 1 && is_key_pressed(KeyCode::Key2))
+            || (idx == 2 && is_key_pressed(KeyCode::Key3));
+        if (hovered && is_mouse_button_pressed(MouseButton::Left)) || key_pick {
+            return UiAction::SelectBuff(idx);
+        }
+    }
+
+    // Current Ship Build Telemetry Footer
+    let foot = format!(
+        "BUILD: DMG {:.0}%  |  FIRE RATE {:.0}%  |  CRIT {:.0}%  |  FLARE CD {:.1}s  |  MAX HULL {:.0}  |  MAX SHLD {:.0}",
+        game.upgrades.damage_mult * 100.0,
+        game.upgrades.fire_rate_mult * 100.0,
+        game.upgrades.crit_chance * 100.0,
+        game.player.flare_max_cooldown,
+        game.player.max_hp,
+        game.player.max_shield,
+    );
+    let fd = measure_text(&foot, None, 14, 1.0);
+    draw_text(&foot, container.x + (container.w - fd.width) * 0.5, container.y + container.h - 28.0, 14.0, NEON_EMERALD);
 
     UiAction::None
 }
@@ -887,10 +1200,18 @@ pub fn handle_ui_action(game: &mut Game, audio: &mut SoundBank, action: UiAction
         UiAction::LaunchSortie => game.start_new_run(None),
         UiAction::LaunchCustomLaser => game.start_new_run(Some(4)),
         UiAction::OpenForge => game.state = ScreenState::LaserForge,
+        UiAction::OpenSettings => {
+            game.settings_return_state = game.state;
+            game.state = ScreenState::Settings;
+        }
+        UiAction::CloseSettings => {
+            game.state = game.settings_return_state;
+        }
         UiAction::OpenIntel => game.state = ScreenState::Intel,
         UiAction::BackToTitle => game.state = ScreenState::Title,
         UiAction::Resume => game.state = ScreenState::Playing,
         UiAction::ToggleMute => audio.muted = !audio.muted,
         UiAction::ToggleMusic => audio.music_enabled = !audio.music_enabled,
+        UiAction::SelectBuff(idx) => game.apply_buff_choice(idx, Some(audio)),
     }
 }
